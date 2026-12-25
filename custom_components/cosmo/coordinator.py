@@ -1,24 +1,29 @@
-"""Data coordinator: polls /v2/map for the watch's last-known state."""
+"""Poll only the vendor server cache and own per-entry locate work."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import timedelta
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
-from .const import DOMAIN
-from .geocode import reverse_geocode
+from .const import ACTIVE_TRACKING_DURATION, ACTIVE_TRACKING_FREQUENCY, DOMAIN
+from .validation import MAX_FIX_AGE, normalize_device, parse_timestamp
+
+_POLL_DELAYS = (8, 8, 12, 15, 20, 25, 30)
 
 
 class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Polls /v2/map (server cache) — never wakes the watch."""
+    """Poll /v2/map (server cache) — never wake the watch on a schedule."""
 
     def __init__(
         self,
@@ -36,39 +41,106 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             config_entry=entry,
         )
         self.client = client
+        self.entry = entry
         self.entry_id = entry.entry_id
         self.device_id = device_id
-        # Reverse-geocode cache: only call Nominatim when the rounded fix moves.
-        self._geo_key: tuple[float, float] | None = None
-        self._geo_label: str | None = None
-        self._geo_full: str | None = None
+        self._locate_lock = asyncio.Lock()
+        self._locate_task: asyncio.Task[None] | None = None
+        self._unloading = False
+        self._cancel_expiry: Callable[[], None] | None = None
+        self._expiry_generation = 0
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             device = await self.client.get_device(self.device_id)
         except CosmoAuthError as err:
-            raise ConfigEntryAuthFailed(str(err)) from err
+            raise ConfigEntryAuthFailed("Cosmo authentication failed") from err
         except CosmoApiError as err:
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed("Cosmo cloud update failed") from err
         if device is None:
-            raise UpdateFailed(f"device {self.device_id} not found on account")
-        await self._attach_address(device)
-        return device
+            raise UpdateFailed("Configured watch not found on account")
+        data = normalize_device(device)
+        self._schedule_expiry(data)
+        return data
 
-    async def _attach_address(self, device: dict[str, Any]) -> None:
-        """Add a human-readable ``address`` to the device dict (cached by fix).
+    @callback
+    def _clear_expiry(self) -> None:
+        self._expiry_generation += 1
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
 
-        Geocoding failures are swallowed by reverse_geocode, and we keep the last
-        good label, so a bad lookup never blanks the location or breaks the poll.
-        """
-        lat, lon = device.get("latitude"), device.get("longitude")
-        if lat is not None and lon is not None:
-            key = (round(float(lat), 4), round(float(lon), 4))  # ~11 m granularity
-            if key != self._geo_key:
-                label, full = await reverse_geocode(
-                    async_get_clientsession(self.hass), lat, lon
+    @callback
+    def _schedule_expiry(self, data: dict[str, Any]) -> None:
+        """Publish coordinate removal at the fix deadline, without a cloud read."""
+        self._clear_expiry()
+        timestamp = parse_timestamp(data.get("gpsDate"))
+        if self._unloading or timestamp is None or data.get("latitude") is None:
+            return
+        generation = self._expiry_generation
+
+        @callback
+        def expire(_now: datetime) -> None:
+            # A newer poll or unload can supersede an already queued callback.
+            if self._unloading or generation != self._expiry_generation:
+                return
+            self._cancel_expiry = None
+            self.data = {**self.data, "latitude": None, "longitude": None}
+            # Do not use async_set_updated_data: it marks failed cloud updates
+            # successful and resets the independent ten-minute poll schedule.
+            self.async_update_listeners()
+
+        self._cancel_expiry = async_track_point_in_utc_time(
+            self.hass, expire, timestamp + MAX_FIX_AGE
+        )
+
+    async def async_shutdown(self) -> None:
+        """Dispose local timers/tasks on entry unload, failed setup, or HA stop."""
+        await self.async_cancel_locate()
+        await super().async_shutdown()
+
+    async def async_request_location(self) -> None:
+        """Start a single turbo/poll window per entry, including overlapping presses."""
+        async with self._locate_lock:
+            if self._unloading:
+                raise HomeAssistantError("Cosmo integration is unloading")
+            if self._locate_task is not None and not self._locate_task.done():
+                return
+            try:
+                await self.client.set_active_tracking(
+                    self.device_id,
+                    enable=True,
+                    duration=ACTIVE_TRACKING_DURATION,
+                    frequency=ACTIVE_TRACKING_FREQUENCY,
                 )
-                if label:
-                    self._geo_key, self._geo_label, self._geo_full = key, label, full
-        device["address"] = self._geo_label
-        device["address_full"] = self._geo_full
+            except CosmoAuthError as err:
+                self.entry.async_start_reauth(self.hass)
+                raise HomeAssistantError(
+                    "Cosmo authentication failed; reauthenticate the integration"
+                ) from err
+            except CosmoApiError as err:
+                raise HomeAssistantError(
+                    "Cosmo location request failed; check cloud connectivity"
+                ) from err
+            self._locate_task = self.hass.async_create_background_task(
+                self._poll_for_fix(), "cosmo_locate_poll"
+            )
+
+    async def _poll_for_fix(self) -> None:
+        for delay in _POLL_DELAYS:
+            await asyncio.sleep(delay)
+            await self.async_request_refresh()
+        # The device remains in turbo for five minutes, beyond the early polls.
+        # Keep the window reserved so another press cannot restart overlapping turbo.
+        await asyncio.sleep(max(0, ACTIVE_TRACKING_DURATION - sum(_POLL_DELAYS)))
+
+    async def async_cancel_locate(self) -> None:
+        """Stop local expiry/polls and prevent racing work from restarting them."""
+        async with self._locate_lock:
+            self._unloading = True
+            self._clear_expiry()
+            if self._locate_task is not None:
+                self._locate_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._locate_task
+                self._locate_task = None

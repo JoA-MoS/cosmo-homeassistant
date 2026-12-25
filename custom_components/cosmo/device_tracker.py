@@ -8,6 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CosmoConfigEntry
 from .entity import CosmoEntity
+from .validation import accuracy, location, parse_bool
 
 
 async def async_setup_entry(
@@ -36,22 +37,27 @@ class CosmoTracker(CosmoEntity, TrackerEntity):
         return SourceType.GPS
 
     @property
+    def available(self) -> bool:
+        return super().available and location(self._device) is not None
+
+    @property
     def latitude(self) -> float | None:
-        return self._device.get("latitude")
+        fix = location(self._device)
+        return fix[0] if fix else None
 
     @property
     def longitude(self) -> float | None:
-        return self._device.get("longitude")
+        fix = location(self._device)
+        return fix[1] if fix else None
 
     @property
     def location_accuracy(self) -> int:
-        return int(self._device.get("radius") or 0)
+        return accuracy(self._device.get("radius"))
 
     @property
     def extra_state_attributes(self) -> dict:
         d = self._device
         return {
             "gps_date": d.get("gpsDate"),
-            "phone_number": d.get("gsmNumber"),
-            "emergency_mode": d.get("emergencyMode"),
+            "emergency_mode": parse_bool(d.get("emergencyMode")),
         }

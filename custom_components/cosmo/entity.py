@@ -22,7 +22,9 @@ class CosmoEntity(CoordinatorEntity[CosmoCoordinator]):
 
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: CosmoCoordinator, name: str, model: str | None) -> None:
+    def __init__(
+        self, coordinator: CosmoCoordinator, name: str, model: str | None
+    ) -> None:
         super().__init__(coordinator)
         d = coordinator.data or {}
         self._attr_device_info = DeviceInfo(
@@ -31,7 +33,6 @@ class CosmoEntity(CoordinatorEntity[CosmoCoordinator]):
             manufacturer=MANUFACTURER,
             model=model or "JrTrack",
             sw_version=d.get("firmwareVersion"),
-            serial_number=d.get("imei"),
         )
 
     @property
