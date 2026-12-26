@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CosmoConfigEntry
+from .const import BACKEND_FAMILY, CONF_BACKEND
 from .entity import CosmoEntity
 from .validation import parse_timestamp
 
@@ -71,6 +72,8 @@ async def async_setup_entry(
     async_add_entities(
         CosmoSensor(rt.coordinator, entry.data["name"], entry.data.get("model"), desc)
         for desc in SENSORS
+        if entry.data.get(CONF_BACKEND) != BACKEND_FAMILY
+        or desc.key in ("battery", "last_fix")
     )
 
 

@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CosmoConfigEntry
+from .const import BACKEND_FAMILY, CONF_BACKEND
 from .entity import CosmoEntity
 from .validation import parse_bool
 
@@ -46,12 +47,22 @@ async def async_setup_entry(
     entry: CosmoConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    descriptions = BINARY_SENSORS
+    if entry.data.get(CONF_BACKEND) == BACKEND_FAMILY:
+        descriptions = (
+            CosmoBinaryDescription(
+                key="charging",
+                translation_key="charging",
+                device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
+                value_fn=lambda d: parse_bool(d.get("charging")),
+            ),
+        )
     rt = entry.runtime_data
     async_add_entities(
         CosmoBinarySensor(
             rt.coordinator, entry.data["name"], entry.data.get("model"), desc
         )
-        for desc in BINARY_SENSORS
+        for desc in descriptions
     )
 
 

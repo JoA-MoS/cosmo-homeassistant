@@ -1,126 +1,158 @@
-# Offline verification — privacy/reliability hardening
+# Offline verification — Family Connection 0.6.0
 
-Baseline: `f70c51cf2f72b5945c22653adf2ef3ef6e01fa18`.
-Branch: `homer/privacy-reliability-hardening`. Manifest: `0.5.1`.
+Branch: `homer/family-connection-support`.
+Baseline: `fork/main` / `bb5c0df` (130 existing regressions).
+Manifest: `0.6.0`. No commits, push, deployment or production installation were
+performed for this implementation.
 
-## Environment
+## Environment and repeatable commands
 
-- Project-local `.venv`, created with `uv venv --python 3.13 .venv`.
-- Python 3.13.13, Home Assistant 2026.2.3,
-  `pytest-homeassistant-custom-component` 0.13.316, pytest 9.0.0.
-- Install reproducible test tooling with
+- Project-local `.venv`: Python 3.13.13, Home Assistant 2026.2.3, aiohttp 3.13.3.
+- `pytest-homeassistant-custom-component==0.13.316`, pytest 9.0.0,
+  `aioresponses==0.7.9`, Ruff 0.17.8.
+- Install test-only tooling with:
   `uv pip install --python .venv/bin/python -r requirements-test.txt`.
-- All vendor requests mocked. Pytest blocks network sockets, allowing Unix
-  sockets required by asyncio. No production credentials or household access.
-
-## Red → green evidence
-
-Before implementation, the first regression suite ran against the unchanged
-baseline: **46 failed, 6 passed**. Failures demonstrated stale/malformed GPS
-being exposed, fabricated zero accuracy, unknown safety flags becoming boolean
-states, exposed phone metadata, absent reauthentication, duplicate locate work
-and missing unload cancellation, absent auth recovery, and unsanitized errors. The initial
-socket guard configuration also needed `--allow-unix-socket` for asyncio; this
-was corrected before collecting the behavioral red results.
-
-An additional compatibility test for an empty HTTP 200 command response was
-run separately before its fix: **1 failed**, then included in the final suite.
-
-Final command:
+- All vendor fixtures are **synthetic**, not captured account data. Network sockets
+  are blocked by pytest; Unix sockets are allowed for asyncio. No credentials,
+  browser session or live vendor service was accessed by this implementation task.
 
 ```sh
 .venv/bin/python -m pytest -q \
   --cov=custom_components.cosmo --cov-report=term-missing --tb=short
-```
-
-Result: **130 passed in 4.53s**, **97% statement coverage** across the integration
-(567 statements, 17 uncovered). API, tracker, sensor, binary sensor, button and
-base entity modules have 100% statement coverage. This is not branch coverage
-or proof of live API correctness.
-
-The suite includes real HA config-entry setup/unload, entity/device registry
-migration, reauthentication with preserved entity IDs, failed-cloud availability,
-and local timer expiry of an unchanged stationary fix. It also covers timestamp
-boundaries/UTC offsets, malformed data, precision fallback, explicit booleans,
-concurrent bounded auth recovery, error sanitization, locate deduplication and
-racing unload cancellation.
-
-Additional checks:
-
-```sh
 .venv/bin/ruff check --isolated --select E4,E7,E9,F,I,UP custom_components tests
-.venv/bin/ruff format --isolated --exclude const.py --check custom_components tests
+.venv/bin/ruff format --exclude const.py --check custom_components/cosmo tests
 git diff --check
 ```
 
-Ruff checks pass. `const.py` is intentionally excluded from formatting to avoid
-unrelated changes. All integration and test Python sources are AST parsed, and
-integration/HACS JSON files are parsed separately.
+Post-review result: **184 passed in 6.02s**, **95% statement coverage**
+(992 statements, 45 uncovered). Isolated Ruff E4/E7/E9/F/I/UP checks and
+`git diff --check` passed. Statement coverage is not branch coverage or evidence
+of live vendor compatibility. The original implementation had 175 passing tests;
+the review fixes add nine real-HA lifecycle/backoff cases.
 
-## Strict local expiry regression
+Focused backend suite:
 
-The reviewer-reported gap was reproduced before the timer fix: **8 new tests
-failed**, including a real HA tracker still showing `not_home` with coordinates
-at age 30 minutes 1 second, before its next cloud poll.
+```sh
+.venv/bin/pytest -q tests/test_family_api.py tests/test_family_ha.py
+```
 
-The original nine local-expiry tests explicitly configure **30 minutes** to
-preserve their regression boundaries (not the default). That boundary test starts
-with a 29-minute-old fix, advances 61 seconds, and reads `hass.states`: the tracker is
-`unavailable`, latitude/longitude attributes are absent, and coordinator data
-has both coordinates set to `None`. The vendor client still has exactly **one**
-read (initial setup), proving expiry made no extra vendor fetch. The independent
-ten-minute poll then still fires on its original schedule.
+Post-review result: **54 passed in 1.29s**. The original 130 tests are retained; the initial
+legacy setup tests now explicitly select the legacy backend before submitting
+email/password. Their legacy assertions and identity/freshness regressions remain.
 
-Additional tests verify unchanged fixes cannot extend the deadline, newer fixes
-replace it safely, invalid/missing/future data cancels the timer, unload removes
-the timer without later notifications, and local expiry does not turn a failed
-cloud update into a successful one. The timer uses HA's UTC time-point scheduler
-and publishes through coordinator listeners without resetting polling.
+## Actual red → green evidence
 
-## Configurable freshness (0.5.1)
+1. Before `family_api.py` existed, `.venv/bin/pytest -q tests/test_family_api.py`
+   failed collection with `ModuleNotFoundError` for the missing new backend.
+   An earlier attempt identified the missing test-only `aioresponses` dependency;
+   it was installed locally and pinned before collecting the backend red result.
+2. The first implementation passed its initial direct synthetic transport/cookie
+   tests: **10 passed in 0.42s**. Together with existing tests: **140 passed in
+   2.60s**.
+3. A separately added bounded-concurrent-expiry regression was run before fixing
+   the discovered refresh-failure behavior:
 
-Feature baseline: `7e9a362` (prior privacy/reliability hardening).
-Before implementation, `.venv/bin/python -m pytest -q tests/test_options.py --tb=short`
-returned **14 failed, 3 passed in 1.71s**: absent OptionsFlow and per-entry
-configuration, and the default incorrectly discarding a 44-minute-old fix. The
-three already-passing cases ensure there is no nighttime exception. Additional
-boundary, schema-serialization and translation checks were added after that run.
+   ```sh
+   .venv/bin/pytest -q tests/test_family_api.py::test_concurrent_failed_refresh_is_bounded
+   ```
 
-The suite now adds **26 tests** for this feature, including:
+   **1 failed in 0.31s**: five concurrent expired reads made **five** refresh
+   requests instead of one. After latching invalid authentication for this client,
+   the same command returned **1 passed in 0.19s**. A successful concurrent-refresh
+   barrier test also verifies exactly one shared renewal and bounded replays.
+4. Real HA flow tests exposed that `await close()` on an HA-created session is
+   overridden and does not dispose it. Cleanup now detaches the private session,
+   without closing HA's shared connector. Explicit cancellation and HA-stop tests
+   verify `session.closed`. Two-entry startup tests also account for HA's automatic
+   initialization of other registered entries during first domain setup.
 
-- Existing entries without options default to **60 minutes**. Real HA setup
-  starts with a 59-minute-old fix; after 61 seconds `hass.states` is unavailable,
-  both coordinate attributes are absent, and coordinator coordinates are `None`.
-- An explicit **45-minute** timeout uses the same real HA 44-minute + 61-second
-  boundary. Both tests prove exactly one initial vendor read, no turbo command,
-  and a subsequent ten-minute cache poll still on its independent schedule.
-- OptionsFlow shows 60 or the saved value, serializes a usable integer HA form,
-  accepts inclusive limits **5/240**, and rejects **4/241**, fractional numbers,
-  strings, booleans and `None` without saving invalid options.
-- Saving options on a loaded entry really reloads it, replaces/cancels the old
-  timer, preserves credentials/watch/entity identity, and applies the new expiry.
-  Unloading unregisters the options listener.
-- Two real watch entries use independent 45/60-minute deadlines; normalization,
-  tracker property validation, and timers share the entry's actual `timedelta`.
-- Exact 45/60-minute validation boundaries and the unchanged five-minute future
-  skew, matching English/string options UI, and no daytime/nighttime exception.
+5. Review regressions, before fixes: real HA setup/retry emitted an extra refresh
+   before `Retry-After: 3600` expired. The refresh, devices and initial-metadata
+   variants failed with request counts **2 != 1**, **3 != 2**, **4 != 3**
+   (**3 failed in 0.36s**). Delayed reads after unload and after external reauth
+   both overwrote replacement cookies with obsolete cookies (two failures in the
+   initial five-case red run). After the minimal fixes the initial focused command
+   returned **5 passed in 0.41s**.
+6. Expanded lifecycle tests cover a response that finishes despite cancellation,
+   including a late HTTP 503, repeated writes by the current owner, and auth flows sharing the
+   same entry's deadline. Before sharing deadlines with those flows, their tests
+   returned **2 failed in 0.40s** (`cannot_connect` instead of `rate_limited`, due
+   to an unwanted request). All nine added cases now pass in the full suite.
+   Entry removal is verified to clear the non-secret runtime retry state.
 
-The default accommodates a watch reporting every **30 minutes**; it does not
-change watch configuration. A **7 AM–7 PM** watch schedule does not retain a
-stale location overnight. The **30-second HTTP timeout** is unchanged.
+## Coverage of the behavior
 
-## Boundaries and remaining validation
+- Private cookie jars, distinct from each other and HA's shared session; cookie
+  round trips retain host-only/domain scope, path, expiry, Secure and HttpOnly.
+  Expired cookies are skipped. Malformed storage and arbitrary domains are
+  rejected as auth failures; domain suffix tricks do not broaden scope.
+- Synthetic `aioresponses` HTTP requests exercise OTP endpoints, 401 refresh and
+  one replay, repeated failure, permission-denied 403 (no renewal), CAPTCHA stop,
+  wrong/expired OTPs, 429 delays, redirect rejection, explicit 30-second timeout,
+  path-injection guards and sanitized transport errors without exception context.
+- Real HA setup screens default to an explicit Family Connection selector;
+  masked six-digit OTP handling never saves a code/password in entry data.
+  Redisplaying a screen sends nothing; resend is explicit and delayed. Wrong OTPs
+  have no automatic retries. Cancelled flows and stopped HA dispose sessions.
+- Real HA setup restores cookies, refreshes, verifies watch ownership, and persists
+  rotated sessions without reload loops. Restart-like unload/setup and options
+  reload preserve entities and replace/cancel timers. Invalid stored sessions
+  trigger HA reauthentication. Family reauth checks the stored watch ID; wrong
+  accounts cannot silently select another watch. Reconfigure remains on Family
+  Connection and never requests a legacy password.
+- Family cached metadata exposes only battery, charging, GPS and fix time. The GPS
+  timestamp is exclusively `location_updated_at`; generic metadata update times
+  never rescue invalid GPS. Address/location strings are discarded. Unknown model
+  stays unknown, missing precision is the documented 100 m estimate.
+- Exactly four Family entities are registered: GPS tracker, battery, last fix,
+  charging. No SOS, powered-off, base-battery, firmware or active-locate entity is
+  created. Both backends share the existing validated normalization, default
+  60-minute / 5–240-minute options and independent ten-minute cache polling.
+- Real HA published-state tests expire coordinates locally without an extra cloud
+  request. Invalid/nonfinite/out-of-range/stale/future GPS becomes unavailable.
+  Two Family entries have independent timers and jars. Options reload preserves
+  registry identity and cleans the old session/timer.
+- Setup retry limits apply even when the 429 occurs on first devices/metadata
+  reads; setup retries perform no HTTP requests while the shared deadline is active,
+  and work resumes after expiry. Backoff survives unload/reload and explicit auth
+  changes for the same entry, but is process-local, not persisted over HA restart.
+- Shutdown revokes cookie callbacks before awaiting cancellation, waits for active
+  requests (excluding its own task), and rejects late responses. External entry-data
+  revisions revoke stale writers before unload; own cookie rotations advance their
+  expected revision. No obsolete response replaces cookies or coordinator data.
+- Existing legacy transport, auth, identity migration, privacy, stale-data,
+  options, concurrent locate and unload regressions continue passing.
 
-- No install into Home Assistant, live vendor/watch call, commit, push, or
-  deployment was performed. The fork branch/release must be published and its
-  selected revision checked before a household installs it.
-- Only HA 2026.2.3/Python 3.13.13 was exercised; newer/older Core versions and
-  actual private API compatibility were not tested.
-- A local deadline timer publishes unavailable state and scrubs coordinates at
-  the per-entry timeout (default 60 minutes), independently of the ten-minute cloud poll. HA event-loop execution
-  is still required. The fallback 100 m accuracy is an estimate, not a measured guarantee.
-- Removing old address entities/IMEI registry metadata does not delete recorder
-  history, backups, exports, or third-party copies.
-- Unload cancels HA polling but cannot retract a previously accepted watch-side
-  turbo command; that command may last until its configured duration expires.
-- These cloud-derived signals are not an emergency or child-safety guarantee.
+`aioresponses` substitutes synthetic HTTP responses; cookie ingestion from a real
+server and a real vendor authentication exchange are not established by those
+mocks. Cookie serialization/scope tests operate on genuine aiohttp CookieJar
+objects. Serialization uses aiohttp's host-only/expiration metadata internals;
+changes in future HA/aiohttp versions need regression testing.
+
+## Evidence boundary / remaining live validation
+
+Public schema evidence is from the provided read-only Family Connection React
+bundle: `/otp/send` with email, `/otp/verify` with OTP/email, `/otp/refresh`, and
+`/web-portal/devices` whose consumer accesses `imei` and `username`. No optional
+model field was assumed. The portal's CAPTCHA fallback is deliberately not copied.
+
+The project reviewer previously verified HTTP 200 in an authorized logged-in
+browser for parent metadata/location and session refresh. Supplied metadata keys:
+`battery_charging`, `battery_level`, `battery_updated_at`, `client_id`, `created_at`,
+`latitude`, `location`, `location_fetched`, `location_updated_at`, `longitude`,
+`safe_zone`, `school_mode`, `updated_at`. Supplied refresh keys: `expiresIn`,
+`email`, `isFireflyUser`. These are reviewer-reported browser observations, **not
+live tests performed by this implementation** and not simulated provider results.
+
+Still unverified live: server-side email-code authentication under vendor security
+checks, actual issued-cookie domain/lifetime behavior, persistence after a real
+restart, long-running refresh, real watch reporting cadence/accuracy, and JrTrack
+Pro compatibility through this HA integration. No compatibility claim should be
+made until authorized live integration validation. This backend cannot actively
+locate a watch; no unsupported controls have been invented.
+
+Only HA 2026.2.3/Python 3.13 was exercised. Review and publication must precede
+production installation. Authentication secrets belong directly in HA screens,
+never chat or checked-in fixtures. Config-entry sessions and backups are sensitive;
+see README privacy guidance. Removing address entities does not erase history or
+backups, and no cloud-derived signal is an emergency/safety guarantee.

@@ -31,7 +31,9 @@ class CosmoEntity(CoordinatorEntity[CosmoCoordinator]):
             identifiers={(DOMAIN, coordinator.entry_id)},
             name=name,
             manufacturer=MANUFACTURER,
-            model=model or "JrTrack",
+            model=model
+            if coordinator.entry.data.get("backend") == "family_connection"
+            else model or "JrTrack",
             sw_version=d.get("firmwareVersion"),
         )
 

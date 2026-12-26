@@ -14,13 +14,17 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
 from .const import (
+    BACKEND_FAMILY,
+    CONF_BACKEND,
     CONF_DEVICE_ID,
     CONF_EMAIL,
     CONF_PASSWORD,
+    CONF_SESSION,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
 from .coordinator import CosmoCoordinator
+from .family_api import FamilyConnectionClient, FamilyRetryState
 
 PLATFORMS = [
     Platform.DEVICE_TRACKER,
@@ -32,7 +36,7 @@ PLATFORMS = [
 
 @dataclass
 class CosmoRuntime:
-    client: CosmoClient
+    client: CosmoClient | FamilyConnectionClient
     coordinator: CosmoCoordinator
 
 
@@ -46,6 +50,8 @@ def _migrate_unique_ids(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
     entity_ids and orphan history. Re-key existing entities onto entry_id,
     which reconfigure never changes. Idempotent: no-op once migrated.
     """
+    if entry.data.get(CONF_BACKEND) == BACKEND_FAMILY:
+        return
     old_prefix = f"{entry.data[CONF_DEVICE_ID]}_"
     new_prefix = f"{entry.entry_id}_"
     registry = er.async_get(hass)
@@ -79,27 +85,78 @@ def _migrate_unique_ids(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> bool:
     _migrate_unique_ids(hass, entry)
-    client = CosmoClient(
-        async_get_clientsession(hass),
-        entry.data[CONF_EMAIL],
-        entry.data[CONF_PASSWORD],
-    )
-    try:
-        await client.login()
-    except CosmoAuthError as err:
-        raise ConfigEntryAuthFailed(str(err)) from err
-    except CosmoApiError as err:
-        raise ConfigEntryNotReady(str(err)) from err
+    family = entry.data.get(CONF_BACKEND) == BACKEND_FAMILY
 
+    # Keep only non-secret backoff/ownership across setup retries and reloads.
+    # Deliberately process-local: removed with the entry, not persisted over restart.
+    states = hass.data.setdefault(DOMAIN, {})
+    state = states.setdefault(entry.entry_id, FamilyRetryState()) if family else None
+    owner = object()
+    if state is not None:
+        state.owner = owner
+    expected_data = entry.data
+
+    def persist(session):
+        nonlocal expected_data
+        # Object identity tracks config-entry data revisions. Our own rotations
+        # advance the expected revision; external updates revoke this writer.
+        if state is None or state.owner is not owner or entry.data is not expected_data:
+            return False
+        if session != entry.data.get(CONF_SESSION):
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_SESSION: session}
+            )
+            expected_data = entry.data
+        return True
+
+    client = (
+        FamilyConnectionClient(hass, on_session=persist, retry_state=state)
+        if family
+        else CosmoClient(
+            async_get_clientsession(hass),
+            entry.data[CONF_EMAIL],
+            entry.data[CONF_PASSWORD],
+        )
+    )
     coordinator = CosmoCoordinator(
         hass, entry, client, entry.data[CONF_DEVICE_ID], DEFAULT_SCAN_INTERVAL
     )
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        if family:
+            client.restore_session(entry.data.get(CONF_SESSION))
+            await client.refresh()
+            devices = await client.get_devices()
+            if not any(d["id"] == entry.data[CONF_DEVICE_ID] for d in devices):
+                raise CosmoAuthError("Selected watch is not on this account")
+        else:
+            await client.login()
+        await coordinator.async_config_entry_first_refresh()
+        entry.runtime_data = CosmoRuntime(client, coordinator)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except CosmoAuthError:
+        await coordinator.async_shutdown()
+        raise ConfigEntryAuthFailed("Cosmo authentication failed") from None
+    except CosmoApiError:
+        await coordinator.async_shutdown()
+        raise ConfigEntryNotReady("Cosmo cloud unavailable") from None
+    except BaseException:
+        await coordinator.async_shutdown()
+        raise
 
-    entry.runtime_data = CosmoRuntime(client, coordinator)
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    # Cookie rotation is data-only, not a reason to restart this entry.
+    options = dict(entry.options)
+
+    async def options_updated(hass, updated_entry):
+        if dict(updated_entry.options) != options:
+            await async_reload_entry(hass, updated_entry)
+
+    entry.async_on_unload(entry.add_update_listener(options_updated))
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
+    """Drop process-local non-secret retry state only when the entry is removed."""
+    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
@@ -110,5 +167,5 @@ async def async_reload_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> No
 async def async_unload_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        await entry.runtime_data.coordinator.async_cancel_locate()
+        await entry.runtime_data.coordinator.async_shutdown()
     return unloaded

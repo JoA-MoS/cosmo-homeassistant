@@ -2,11 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "Cosmo account",
-        "description": "Sign in with your COSMO / Mission Control parent account.",
+        "title": "COSMO backend",
+        "description": "Choose the service your parent account uses. Existing entries stay on their original backend.",
         "data": {
-          "email": "Email",
-          "password": "Password"
+          "backend": "Account service"
         }
       },
       "device": {
@@ -37,19 +36,47 @@
           "email": "Email",
           "password": "Password"
         }
+      },
+      "legacy": {
+        "title": "Cosmo account",
+        "description": "Sign in with your COSMO / Mission Control parent account.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "family_email": {
+        "title": "Family Connection email code",
+        "description": "Enter your parent email here in Home Assistant to send one code. Do not share codes in chat.",
+        "data": {
+          "email": "Parent email"
+        }
+      },
+      "family_otp": {
+        "title": "Verify email code",
+        "description": "Enter exactly six digits. Resend is explicit and has a minimum 60-second wait; provider Retry-After delays also apply.",
+        "data": {
+          "otp": "Email code",
+          "resend": "Send another code (instead of verifying)"
+        }
       }
     },
     "error": {
       "invalid_auth": "Wrong email or password.",
       "cannot_connect": "Couldn't reach the COSMO service. Try again.",
-      "watch_not_found": "The selected watch is not on this account. Use the correct account or reconfigure the integration."
+      "watch_not_found": "The selected watch is not on this account. Use the correct account or reconfigure the integration.",
+      "invalid_email": "Enter a valid email address.",
+      "invalid_otp": "Wrong or expired code. Request a new code if needed.",
+      "invalid_otp_format": "Enter exactly six ASCII digits without spaces.",
+      "rate_limited": "Please wait before retrying. The service retry delay is enforced; no requests are sent until it expires."
     },
     "abort": {
       "no_devices": "No watches were found on this account.",
       "already_configured": "This watch is already set up.",
       "all_devices_configured": "Every watch on this account is already set up.",
       "reconfigure_successful": "Watch updated.",
-      "reauth_successful": "Authentication updated."
+      "reauth_successful": "Authentication updated.",
+      "captcha_required": "Interactive portal verification required. Complete the security check in the official Family Connection portal, then start setup again. Home Assistant does not bypass CAPTCHA."
     }
   },
   "entity": {
@@ -73,6 +100,9 @@
       },
       "powered_off": {
         "name": "Powered off"
+      },
+      "charging": {
+        "name": "Charging"
       }
     },
     "button": {
@@ -85,7 +115,7 @@
     "step": {
       "init": {
         "title": "Location freshness",
-        "description": "Set the maximum GPS fix age for this watch (5–240 minutes; default 60). This allows for a 30-minute watch update interval. Cloud cache polling stays every 10 minutes and does not wake the watch. There is no nighttime exception; fixes expire even when the watch's scheduled updates are off. Saving reloads this watch's integration.",
+        "description": "Set the maximum GPS fix age for this watch (5\u2013240 minutes; default 60). This allows for a 30-minute watch update interval. Cloud cache polling stays every 10 minutes and does not wake the watch. There is no nighttime exception; fixes expire even when the watch's scheduled updates are off. Saving reloads this watch's integration.",
         "data": {
           "location_timeout_minutes": "Location timeout (minutes)"
         }

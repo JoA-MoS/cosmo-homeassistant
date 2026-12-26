@@ -1,4 +1,4 @@
-"""Config flow: email + password -> pick watch.
+"""Config flows for Family Connection email codes and legacy passwords.
 
 Supports multiple watches (add the integration again to add a second kid's
 watch — the picker excludes watches already configured elsewhere) and
@@ -19,16 +19,28 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
 from .const import (
+    BACKEND_FAMILY,
+    BACKEND_LEGACY,
+    CONF_BACKEND,
     CONF_DEVICE_ID,
     CONF_EMAIL,
     CONF_LOCATION_TIMEOUT_MINUTES,
     CONF_PASSWORD,
+    CONF_SESSION,
     DEFAULT_LOCATION_TIMEOUT_MINUTES,
     DOMAIN,
+)
+from .family_api import (
+    FamilyCaptchaError,
+    FamilyConnectionClient,
+    FamilyOtpError,
+    FamilyRateLimitError,
+    FamilyRetryState,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,7 +68,7 @@ class CosmoOptionsFlow(OptionsFlow):
 
 
 class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Email/password login against the FiLIP backend."""
+    """Explicit backend selection, independent authentication and stable identities."""
 
     VERSION = 2
 
@@ -69,6 +81,192 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
         self._email: str | None = None
         self._password: str | None = None
         self._devices: list[dict[str, Any]] = []
+        self._backend = BACKEND_LEGACY
+        self._family_client: FamilyConnectionClient | None = None
+        self._family_mode = "user"
+
+    @callback
+    def async_remove(self) -> None:
+        """HA calls this on completion or explicit cancellation of a flow."""
+        if self._family_client is not None:
+            client, self._family_client = self._family_client, None
+            self.hass.async_create_task(client.close(), "cosmo_flow_close")
+        super().async_remove()
+
+    async def _close_family(self) -> None:
+        if self._family_client is not None:
+            client, self._family_client = self._family_client, None
+            await client.close()
+
+    async def async_step_user(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._backend = user_input[CONF_BACKEND]
+            if self._backend == BACKEND_FAMILY:
+                return await self.async_step_family_email()
+            return await self.async_step_legacy()
+        return self.async_show_form(
+            step_id="user",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_BACKEND, default=BACKEND_FAMILY): vol.In(
+                        {
+                            BACKEND_FAMILY: "Family Connection (email code)",
+                            BACKEND_LEGACY: "Legacy Mission Control (password)",
+                        }
+                    )
+                }
+            ),
+        )
+
+    async def async_step_family_email(self, user_input=None) -> ConfigFlowResult:
+        errors = {}
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            try:
+                vol.Email()(email)
+            except vol.Invalid:
+                errors = {"base": "invalid_email"}
+            else:
+                # Keep the same client across retries: rate deadlines must survive.
+                if self._family_client is None:
+                    retry_state = None
+                    if entry_id := self.context.get("entry_id"):
+                        retry_state = self.hass.data.setdefault(DOMAIN, {}).setdefault(
+                            entry_id, FamilyRetryState()
+                        )
+                    self._family_client = FamilyConnectionClient(
+                        self.hass, retry_state=retry_state
+                    )
+                try:
+                    await self._family_client.send_otp(email)
+                except FamilyCaptchaError:
+                    await self._close_family()
+                    return self.async_abort(reason="captcha_required")
+                except FamilyRateLimitError:
+                    errors = {"base": "rate_limited"}
+                except (CosmoApiError, CosmoAuthError):
+                    errors = {"base": "cannot_connect"}
+                else:
+                    self._email = email
+                    return await self.async_step_family_otp()
+        return self.async_show_form(
+            step_id="family_email",
+            errors=errors,
+            data_schema=vol.Schema(
+                {vol.Required(CONF_EMAIL, default=self._email or ""): str}
+            ),
+        )
+
+    async def async_step_family_otp(self, user_input=None) -> ConfigFlowResult:
+        errors = {}
+        if self._family_client is None:
+            return await self.async_step_family_email()
+        if user_input is not None:
+            code = user_input.pop("otp", "")
+            try:
+                if user_input.get("resend", False):
+                    await self._family_client.send_otp(self._email)
+                else:
+                    await self._family_client.verify_otp(self._email, code)
+                    self._devices = await self._family_client.get_devices()
+                    if self._family_mode == "reauth":
+                        entry = self._get_reauth_entry()
+                        if not any(
+                            str(d["id"]) == str(entry.data[CONF_DEVICE_ID])
+                            for d in self._devices
+                        ):
+                            errors = {"base": "watch_not_found"}
+                        else:
+                            session = self._family_client.export_session()
+                            await self._close_family()
+                            return self.async_update_reload_and_abort(
+                                entry,
+                                data_updates={
+                                    CONF_EMAIL: self._email,
+                                    CONF_SESSION: session,
+                                },
+                            )
+                    else:
+                        entry = (
+                            self._get_reconfigure_entry()
+                            if self._family_mode == "reconfigure"
+                            else None
+                        )
+                        claimed = self._other_entry_device_ids(
+                            skip_entry_id=entry.entry_id if entry else None
+                        )
+                        devices = self._devices
+                        self._devices = [
+                            d for d in devices if str(d["id"]) not in claimed
+                        ]
+                        if not self._devices:
+                            await self._close_family()
+                            return self.async_abort(
+                                reason="no_devices"
+                                if not devices
+                                else "all_devices_configured"
+                            )
+                        if entry:
+                            return await self.async_step_reconfigure_device()
+                        return await self.async_step_device()
+            except FamilyCaptchaError:
+                await self._close_family()
+                return self.async_abort(reason="captcha_required")
+            except FamilyRateLimitError:
+                errors = {"base": "rate_limited"}
+            except (FamilyOtpError, CosmoAuthError):
+                errors = {"base": "invalid_otp"}
+            except ValueError:
+                errors = {"base": "invalid_otp_format"}
+            except CosmoApiError:
+                errors = {"base": "cannot_connect"}
+            finally:
+                code = None
+        return self.async_show_form(
+            step_id="family_otp",
+            errors=errors,
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("otp"): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD
+                        )
+                    ),
+                    vol.Optional("resend", default=False): bool,
+                }
+            ),
+        )
+
+    async def _family_create(self, device) -> ConfigFlowResult:
+        device_id = str(device["id"])
+        unique_id = f"{BACKEND_FAMILY}:{device_id}"
+        entry = (
+            self._get_reconfigure_entry()
+            if self._family_mode == "reconfigure"
+            else None
+        )
+        claimed = self._other_entry_device_ids(
+            skip_entry_id=entry.entry_id if entry else None
+        )
+        if device_id in claimed:
+            await self._close_family()
+            return self.async_abort(reason="already_configured")
+        name = device.get("firstName") or "Cosmo Watch"
+        data = {
+            CONF_BACKEND: BACKEND_FAMILY,
+            CONF_EMAIL: self._email,
+            CONF_DEVICE_ID: device_id,
+            "name": name,
+            CONF_SESSION: self._family_client.export_session(),
+        }
+        await self._close_family()
+        if entry:
+            return self.async_update_reload_and_abort(
+                entry, unique_id=unique_id, title=name, data=data
+            )
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(title=name, data=data)
 
     async def _authenticate(
         self, email: str, password: str
@@ -90,6 +288,7 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
             str(entry.data[CONF_DEVICE_ID])
             for entry in self._async_current_entries()
             if entry.entry_id != skip_entry_id
+            and entry.data.get(CONF_BACKEND, BACKEND_LEGACY) == self._backend
         }
 
     def _device_options(self, devices: list[dict[str, Any]]) -> dict[str, str]:
@@ -97,7 +296,7 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # --- initial setup: sign in, then pick a not-yet-configured watch -------
 
-    async def async_step_user(
+    async def async_step_legacy(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -114,7 +313,7 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_device()
 
         return self.async_show_form(
-            step_id="user",
+            step_id="legacy",
             data_schema=vol.Schema(
                 {vol.Required(CONF_EMAIL): str, vol.Required(CONF_PASSWORD): str}
             ),
@@ -144,12 +343,15 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _create(self, device: dict[str, Any]) -> ConfigFlowResult:
         device_id = str(device["id"])
+        if self._backend == BACKEND_FAMILY:
+            return await self._family_create(device)
         await self.async_set_unique_id(device_id)
         self._abort_if_unique_id_configured()
         name = device.get("firstName") or "Cosmo Watch"
         return self.async_create_entry(
             title=name,
             data={
+                CONF_BACKEND: BACKEND_LEGACY,
                 CONF_EMAIL: self._email,
                 CONF_PASSWORD: self._password,
                 CONF_DEVICE_ID: device_id,
@@ -161,7 +363,12 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
     # --- reauthentication updates credentials only, never watch/entity identity ---
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
-        self._email = self._get_reauth_entry().data[CONF_EMAIL]
+        entry = self._get_reauth_entry()
+        self._email = entry.data[CONF_EMAIL]
+        if entry.data.get(CONF_BACKEND) == BACKEND_FAMILY:
+            self._backend = BACKEND_FAMILY
+            self._family_mode = "reauth"
+            return await self.async_step_family_email()
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -202,6 +409,10 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry()
         self._email = entry.data[CONF_EMAIL]
+        if entry.data.get(CONF_BACKEND) == BACKEND_FAMILY:
+            self._backend = BACKEND_FAMILY
+            self._family_mode = "reconfigure"
+            return await self.async_step_family_email()
         self._password = entry.data[CONF_PASSWORD]
         return await self.async_step_reconfigure_auth()
 
@@ -243,6 +454,8 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
             chosen = self._devices[0]
 
         if chosen is not None:
+            if self._backend == BACKEND_FAMILY:
+                return await self._family_create(chosen)
             device_id = str(chosen["id"])
             claimed = self._other_entry_device_ids(skip_entry_id=entry.entry_id)
             if device_id in claimed:

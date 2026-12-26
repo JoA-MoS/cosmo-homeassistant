@@ -23,6 +23,7 @@ from .const import (
     DEFAULT_LOCATION_TIMEOUT_MINUTES,
     DOMAIN,
 )
+from .family_api import FamilyConnectionClient
 from .validation import normalize_device, parse_timestamp
 
 _POLL_DELAYS = (8, 8, 12, 15, 20, 25, 30)
@@ -35,14 +36,14 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
-        client: CosmoClient,
+        client: CosmoClient | FamilyConnectionClient,
         device_id: int | str,
         scan_interval: timedelta,
     ) -> None:
         super().__init__(
             hass,
             logging.getLogger(__name__),
-            name=f"{DOMAIN}_{device_id}",
+            name=f"{DOMAIN}_{entry.entry_id}",
             update_interval=scan_interval,
             config_entry=entry,
         )
@@ -62,6 +63,8 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._expiry_generation = 0
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if self._unloading:
+            raise asyncio.CancelledError
         try:
             device = await self.client.get_device(self.device_id)
         except CosmoAuthError as err:
@@ -70,6 +73,8 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Cosmo cloud update failed") from err
         if device is None:
             raise UpdateFailed("Configured watch not found on account")
+        if self._unloading:
+            raise asyncio.CancelledError
         data = normalize_device(device, self.location_timeout)
         self._schedule_expiry(data)
         return data
@@ -107,11 +112,20 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_shutdown(self) -> None:
         """Dispose local timers/tasks on entry unload, failed setup, or HA stop."""
+        self._unloading = True
+        self._clear_expiry()
+        if isinstance(self.client, FamilyConnectionClient):
+            # Invalidate callbacks and cancel/await reads before unloading listeners.
+            await self.client.close()
         await self.async_cancel_locate()
         await super().async_shutdown()
 
     async def async_request_location(self) -> None:
         """Start a single turbo/poll window per entry, including overlapping presses."""
+        if isinstance(self.client, FamilyConnectionClient):
+            raise HomeAssistantError(
+                "Active locate is unsupported for Family Connection"
+            )
         async with self._locate_lock:
             if self._unloading:
                 raise HomeAssistantError("Cosmo integration is unloading")
