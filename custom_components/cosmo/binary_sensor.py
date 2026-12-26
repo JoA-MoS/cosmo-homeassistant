@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CosmoConfigEntry
 from .entity import CosmoEntity
+from .validation import parse_bool
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -29,13 +30,13 @@ BINARY_SENSORS: tuple[CosmoBinaryDescription, ...] = (
         translation_key="emergency",
         device_class=BinarySensorDeviceClass.SAFETY,
         icon="mdi:alarm-light",
-        value_fn=lambda d: bool(d.get("emergencyMode")),
+        value_fn=lambda d: parse_bool(d.get("emergencyMode")),
     ),
     CosmoBinaryDescription(
         key="powered_off",
         translation_key="powered_off",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        value_fn=lambda d: bool(d.get("shutdown")),
+        value_fn=lambda d: parse_bool(d.get("shutdown")),
     ),
 )
 
@@ -47,7 +48,9 @@ async def async_setup_entry(
 ) -> None:
     rt = entry.runtime_data
     async_add_entities(
-        CosmoBinarySensor(rt.coordinator, entry.data["name"], entry.data.get("model"), desc)
+        CosmoBinarySensor(
+            rt.coordinator, entry.data["name"], entry.data.get("model"), desc
+        )
         for desc in BINARY_SENSORS
     )
 
@@ -55,7 +58,9 @@ async def async_setup_entry(
 class CosmoBinarySensor(CosmoEntity, BinarySensorEntity):
     entity_description: CosmoBinaryDescription
 
-    def __init__(self, coordinator, name, model, description: CosmoBinaryDescription) -> None:
+    def __init__(
+        self, coordinator, name, model, description: CosmoBinaryDescription
+    ) -> None:
         super().__init__(coordinator, name, model)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.entry_id}_{description.key}"

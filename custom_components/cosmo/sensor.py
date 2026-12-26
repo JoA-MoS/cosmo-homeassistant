@@ -15,10 +15,10 @@ from homeassistant.components.sensor import (
 from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import dt as dt_util
 
 from . import CosmoConfigEntry
 from .entity import CosmoEntity
+from .validation import parse_timestamp
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -26,17 +26,7 @@ class CosmoSensorDescription(SensorEntityDescription):
     value_fn: Callable[[dict[str, Any]], Any]
 
 
-def _as_dt(v: Any):
-    return dt_util.parse_datetime(v) if v else None
-
-
 SENSORS: tuple[CosmoSensorDescription, ...] = (
-    CosmoSensorDescription(
-        key="location",
-        translation_key="location",
-        icon="mdi:map-marker",
-        value_fn=lambda d: d.get("address"),
-    ),
     CosmoSensorDescription(
         key="battery",
         translation_key="battery",
@@ -59,7 +49,7 @@ SENSORS: tuple[CosmoSensorDescription, ...] = (
         translation_key="last_fix",
         device_class=SensorDeviceClass.TIMESTAMP,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: _as_dt(d.get("gpsDate")),
+        value_fn=lambda d: parse_timestamp(d.get("gpsDate")),
     ),
     CosmoSensorDescription(
         key="firmware",
@@ -87,7 +77,9 @@ async def async_setup_entry(
 class CosmoSensor(CosmoEntity, SensorEntity):
     entity_description: CosmoSensorDescription
 
-    def __init__(self, coordinator, name, model, description: CosmoSensorDescription) -> None:
+    def __init__(
+        self, coordinator, name, model, description: CosmoSensorDescription
+    ) -> None:
         super().__init__(coordinator, name, model)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.entry_id}_{description.key}"
@@ -95,10 +87,3 @@ class CosmoSensor(CosmoEntity, SensorEntity):
     @property
     def native_value(self) -> Any:
         return self.entity_description.value_fn(self._device)
-
-    @property
-    def extra_state_attributes(self) -> dict | None:
-        """Expose the full geocoded address on the location sensor."""
-        if self.entity_description.key == "location":
-            return {"full_address": self._device.get("address_full")}
-        return None

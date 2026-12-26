@@ -29,17 +29,27 @@
         "data": {
           "device_id": "Watch"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Cosmo account",
+        "description": "Sign in again. The currently selected watch and entity IDs will not change.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
       }
     },
     "error": {
       "invalid_auth": "Wrong email or password.",
-      "cannot_connect": "Couldn't reach the COSMO service. Try again."
+      "cannot_connect": "Couldn't reach the COSMO service. Try again.",
+      "watch_not_found": "The selected watch is not on this account. Use the correct account or reconfigure the integration."
     },
     "abort": {
       "no_devices": "No watches were found on this account.",
       "already_configured": "This watch is already set up.",
       "all_devices_configured": "Every watch on this account is already set up.",
-      "reconfigure_successful": "Watch updated."
+      "reconfigure_successful": "Watch updated.",
+      "reauth_successful": "Authentication updated."
     }
   },
   "entity": {
@@ -55,9 +65,6 @@
       },
       "firmware": {
         "name": "Firmware"
-      },
-      "location": {
-        "name": "Location"
       }
     },
     "binary_sensor": {
@@ -71,6 +78,17 @@
     "button": {
       "request_location": {
         "name": "Request location"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Location freshness",
+        "description": "Set the maximum GPS fix age for this watch (5–240 minutes; default 60). This allows for a 30-minute watch update interval. Cloud cache polling stays every 10 minutes and does not wake the watch. There is no nighttime exception; fixes expire even when the watch's scheduled updates are off. Saving reloads this watch's integration.",
+        "data": {
+          "location_timeout_minutes": "Location timeout (minutes)"
+        }
       }
     }
   }

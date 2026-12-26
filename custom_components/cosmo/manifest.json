@@ -1,12 +1,14 @@
 {
   "domain": "cosmo",
   "name": "Cosmo Kids Watch",
-  "codeowners": ["@kunalkhosla"],
+  "codeowners": [
+    "@kunalkhosla"
+  ],
   "config_flow": true,
-  "documentation": "https://github.com/kunalkhosla/cosmo-homeassistant",
+  "documentation": "https://github.com/JoA-MoS/cosmo-homeassistant/tree/homer/privacy-reliability-hardening",
   "integration_type": "device",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/kunalkhosla/cosmo-homeassistant/issues",
+  "issue_tracker": "https://github.com/JoA-MoS/cosmo-homeassistant/issues",
   "requirements": [],
-  "version": "0.4.0"
+  "version": "0.5.1"
 }

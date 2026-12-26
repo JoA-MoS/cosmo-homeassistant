@@ -50,6 +50,10 @@ def _migrate_unique_ids(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
     new_prefix = f"{entry.entry_id}_"
     registry = er.async_get(hass)
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id in (old_prefix + "location", new_prefix + "location"):
+            # Retire the address sensor without affecting tracker/entity identity.
+            registry.async_remove(entity.entity_id)
+            continue
         if entity.unique_id.startswith(old_prefix):
             registry.async_update_entity(
                 entity.entity_id,
@@ -63,6 +67,14 @@ def _migrate_unique_ids(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
         device_registry.async_update_device(
             device.id, new_identifiers={(DOMAIN, entry.entry_id)}
         )
+    device = device_registry.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    if (
+        device is not None
+        and entry.entry_id in device.config_entries
+        and device.serial_number is not None
+    ):
+        # Omitting serial_number from new DeviceInfo does not clear old registry data.
+        device_registry.async_update_device(device.id, serial_number=None)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> bool:
@@ -86,8 +98,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> boo
 
     entry.runtime_data = CosmoRuntime(client, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
+async def async_reload_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> None:
+    """Apply changed per-watch options with a clean coordinator and timer."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: CosmoConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.coordinator.async_cancel_locate()
+    return unloaded

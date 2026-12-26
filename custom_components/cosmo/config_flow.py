@@ -12,20 +12,58 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
-from .const import CONF_DEVICE_ID, CONF_EMAIL, CONF_PASSWORD, DOMAIN
+from .const import (
+    CONF_DEVICE_ID,
+    CONF_EMAIL,
+    CONF_LOCATION_TIMEOUT_MINUTES,
+    CONF_PASSWORD,
+    DEFAULT_LOCATION_TIMEOUT_MINUTES,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class CosmoOptionsFlow(OptionsFlow):
+    """Configure the selected watch's maximum GPS fix age."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_LOCATION_TIMEOUT_MINUTES,
+                    default=self.config_entry.options.get(
+                        CONF_LOCATION_TIMEOUT_MINUTES, DEFAULT_LOCATION_TIMEOUT_MINUTES
+                    ),
+                ): vol.All(int, vol.Range(min=5, max=240))
+            }
+        )
+        if user_input is not None:
+            return self.async_create_entry(title="", data=schema(user_input))
+        return self.async_show_form(step_id="init", data_schema=schema)
 
 
 class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Email/password login against the FiLIP backend."""
 
     VERSION = 2
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> CosmoOptionsFlow:
+        return CosmoOptionsFlow()
 
     def __init__(self) -> None:
         self._email: str | None = None
@@ -96,7 +134,11 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="device",
             data_schema=vol.Schema(
-                {vol.Required(CONF_DEVICE_ID): vol.In(self._device_options(self._devices))}
+                {
+                    vol.Required(CONF_DEVICE_ID): vol.In(
+                        self._device_options(self._devices)
+                    )
+                }
             ),
         )
 
@@ -114,6 +156,41 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
                 "name": name,
                 "model": device.get("hardwareName"),
             },
+        )
+
+    # --- reauthentication updates credentials only, never watch/entity identity ---
+
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        self._email = self._get_reauth_entry().data[CONF_EMAIL]
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip().lower()
+            password = user_input[CONF_PASSWORD]
+            devices, errors = await self._authenticate(email, password)
+            if not errors:
+                if not any(
+                    str(d["id"]) == str(entry.data[CONF_DEVICE_ID]) for d in devices
+                ):
+                    errors = {"base": "watch_not_found"}
+                else:
+                    return self.async_update_reload_and_abort(
+                        entry, data_updates={CONF_EMAIL: email, CONF_PASSWORD: password}
+                    )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_EMAIL, default=self._email): str,
+                    vol.Required(CONF_PASSWORD): str,
+                }
+            ),
+            errors=errors,
         )
 
     # --- reconfigure: swap which watch an existing entry talks to (e.g. the
@@ -187,6 +264,10 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reconfigure_device",
             data_schema=vol.Schema(
-                {vol.Required(CONF_DEVICE_ID): vol.In(self._device_options(self._devices))}
+                {
+                    vol.Required(CONF_DEVICE_ID): vol.In(
+                        self._device_options(self._devices)
+                    )
+                }
             ),
         )
