@@ -38,6 +38,15 @@ Local regression tests are not live watch/cloud validation.
 No household installation, credentials, production access, or live vendor
 requests were used to develop or test this branch.
 
+## Watch model and compatibility
+
+The target watch model for this fork is the **COSMO JrTrack Pro**.
+**Live JrTrack Pro compatibility has not yet been verified**: the regression
+suite uses mocked cloud responses, not a physical watch or a live account.
+The integration uses the COSMO/FiLIP cloud API and preserves the hardware model
+reported by that API; it does not require installing software on the watch.
+Do not assume other JrTrack models or Wear OS compatibility from this target.
+
 ## Entities
 
 One device per selected watch:
