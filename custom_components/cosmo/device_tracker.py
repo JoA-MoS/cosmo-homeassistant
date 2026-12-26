@@ -38,16 +38,19 @@ class CosmoTracker(CosmoEntity, TrackerEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and location(self._device) is not None
+        return (
+            super().available
+            and location(self._device, self.coordinator.location_timeout) is not None
+        )
 
     @property
     def latitude(self) -> float | None:
-        fix = location(self._device)
+        fix = location(self._device, self.coordinator.location_timeout)
         return fix[0] if fix else None
 
     @property
     def longitude(self) -> float | None:
-        fix = location(self._device)
+        fix = location(self._device, self.coordinator.location_timeout)
         return fix[1] if fix else None
 
     @property

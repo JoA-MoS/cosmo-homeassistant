@@ -15,7 +15,7 @@ smartwatch. COSMO uses the FiLIP backend (`api.myfilip.com`); this is a
 
 Privacy/reliability hardening is on branch **`homer/privacy-reliability-hardening`**
 of **[JoA-MoS/cosmo-homeassistant](https://github.com/JoA-MoS/cosmo-homeassistant)**,
-version **0.5.0**, pending merge. This is a fork of
+version **0.5.1**, pending merge. This is a fork of
 [kunalkhosla/cosmo-homeassistant](https://github.com/kunalkhosla/cosmo-homeassistant).
 Local regression tests are not live watch/cloud validation.
 
@@ -24,7 +24,7 @@ Local regression tests are not live watch/cloud validation.
 1. HACS → ⋮ → **Custom repositories** → add
    `https://github.com/JoA-MoS/cosmo-homeassistant`, category **Integration**.
 2. Install **Cosmo Kids Watch** only after verifying that the selected revision
-   includes the hardening branch / version 0.5.0. HACS may offer the default
+   includes the hardening branch / version 0.5.1. HACS may offer the default
    branch or published releases, **not this unmerged branch**. Adding the custom
    repository alone does not guarantee these fixes are installed.
 3. Until a suitable branch/release is available in HACS, manually download the
@@ -65,14 +65,15 @@ Other entity IDs and device identity are preserved.
 
 - Polls `/v2/map`, the vendor's last-known server cache, **every 10 minutes**.
   These scheduled reads do not request turbo or intentionally wake the watch.
-- A fix older than **30 minutes**, missing/unparseable GPS time, or a timestamp
+- A fix older than **60 minutes by default** (configurable per watch),
+  missing/unparseable GPS time, or a timestamp
   more than **5 minutes in the future** makes the tracker **unavailable**, with
   no coordinates. Timestamps are normalized to UTC; timezone-less vendor ISO
   timestamps are interpreted as UTC, never the HA host's local timezone.
 - Both coordinates must be finite numbers with latitude in `[-90, 90]` and
   longitude in `[-180, 180]`. A partial or invalid fix is not exposed.
 - A local timer removes coordinates and publishes the tracker as unavailable at
-  the fix's **30-minute expiry**, without waiting for the next cloud poll or
+  the fix's **configured expiry**, without waiting for the next cloud poll or
   making an extra vendor request. New polls replace the timer using the actual
   fix timestamp, so an unchanged fix cannot extend its lifetime. Unload cancels
   the timer as well as pending locate polls; network outages mark updates failed.
@@ -83,6 +84,22 @@ Other entity IDs and device identity are preserved.
 - SOS/shutdown accept booleans, numeric 0/1 and strings `true`, `false`, `0`, `1`
   (case-insensitive). Other values remain unknown. These are cloud reports,
   not a reliable emergency notification channel.
+
+### Per-watch location timeout
+
+Open **Settings → Devices & Services → Cosmo → the watch's Configure / Options**
+and set **Location timeout (minutes)** (`location_timeout_minutes`): a whole number
+from **5 to 240**, default **60**. Saving reloads only that watch's entry and
+replaces its local expiry timer; credentials, selected watch and entity IDs stay
+unchanged. Existing entries without this option also use 60 minutes after upgrade.
+Each watch has its own timeout; there is no shared mutable freshness setting.
+
+The default allows for watches configured to report every **30 minutes**. This
+is separate from HA's **10-minute cloud-cache poll** and does not change the
+watch's update frequency or wake it. There is **no nighttime exception**: for a
+watch schedule such as **7 AM–7 PM**, the last fix still expires after the
+configured timeout overnight. Increase the timeout only if you accept displaying
+older locations; it is not evidence that the watch or child is still there.
 
 Only **Request location** wakes the watch via active tracking. Overlapping
 presses share one per-entry five-minute window: no repeated turbo commands or

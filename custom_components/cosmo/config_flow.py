@@ -12,19 +12,58 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
-from .const import CONF_DEVICE_ID, CONF_EMAIL, CONF_PASSWORD, DOMAIN
+from .const import (
+    CONF_DEVICE_ID,
+    CONF_EMAIL,
+    CONF_LOCATION_TIMEOUT_MINUTES,
+    CONF_PASSWORD,
+    DEFAULT_LOCATION_TIMEOUT_MINUTES,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class CosmoOptionsFlow(OptionsFlow):
+    """Configure the selected watch's maximum GPS fix age."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_LOCATION_TIMEOUT_MINUTES,
+                    default=self.config_entry.options.get(
+                        CONF_LOCATION_TIMEOUT_MINUTES, DEFAULT_LOCATION_TIMEOUT_MINUTES
+                    ),
+                ): vol.All(int, vol.Range(min=5, max=240))
+            }
+        )
+        if user_input is not None:
+            return self.async_create_entry(title="", data=schema(user_input))
+        return self.async_show_form(step_id="init", data_schema=schema)
 
 
 class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Email/password login against the FiLIP backend."""
 
     VERSION = 2
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> CosmoOptionsFlow:
+        return CosmoOptionsFlow()
 
     def __init__(self) -> None:
         self._email: str | None = None

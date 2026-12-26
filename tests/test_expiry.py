@@ -14,6 +14,14 @@ from .test_ha_integration import setup
 from .test_privacy_location import fix
 
 
+@pytest.fixture(autouse=True)
+def thirty_minute_timeout(hass, entry):
+    """Keep the original hardening boundary under an explicit option."""
+    hass.config_entries.async_update_entry(
+        entry, options={"location_timeout_minutes": 30}
+    )
+
+
 async def advance(hass, freezer, delta):
     freezer.tick(delta)
     async_fire_time_changed(hass, dt_util.utcnow())

@@ -16,8 +16,14 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import CosmoApiError, CosmoAuthError, CosmoClient
-from .const import ACTIVE_TRACKING_DURATION, ACTIVE_TRACKING_FREQUENCY, DOMAIN
-from .validation import MAX_FIX_AGE, normalize_device, parse_timestamp
+from .const import (
+    ACTIVE_TRACKING_DURATION,
+    ACTIVE_TRACKING_FREQUENCY,
+    CONF_LOCATION_TIMEOUT_MINUTES,
+    DEFAULT_LOCATION_TIMEOUT_MINUTES,
+    DOMAIN,
+)
+from .validation import normalize_device, parse_timestamp
 
 _POLL_DELAYS = (8, 8, 12, 15, 20, 25, 30)
 
@@ -44,6 +50,11 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry = entry
         self.entry_id = entry.entry_id
         self.device_id = device_id
+        self.location_timeout = timedelta(
+            minutes=entry.options.get(
+                CONF_LOCATION_TIMEOUT_MINUTES, DEFAULT_LOCATION_TIMEOUT_MINUTES
+            )
+        )
         self._locate_lock = asyncio.Lock()
         self._locate_task: asyncio.Task[None] | None = None
         self._unloading = False
@@ -59,7 +70,7 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Cosmo cloud update failed") from err
         if device is None:
             raise UpdateFailed("Configured watch not found on account")
-        data = normalize_device(device)
+        data = normalize_device(device, self.location_timeout)
         self._schedule_expiry(data)
         return data
 
@@ -91,7 +102,7 @@ class CosmoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_update_listeners()
 
         self._cancel_expiry = async_track_point_in_utc_time(
-            self.hass, expire, timestamp + MAX_FIX_AGE
+            self.hass, expire, timestamp + self.location_timeout
         )
 
     async def async_shutdown(self) -> None:

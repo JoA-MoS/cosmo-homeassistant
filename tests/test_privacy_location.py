@@ -10,6 +10,14 @@ from custom_components.cosmo.device_tracker import CosmoTracker
 from custom_components.cosmo.sensor import SENSORS
 
 
+@pytest.fixture(autouse=True)
+def thirty_minute_timeout(hass, entry):
+    """Keep the original hardening boundary under an explicit option."""
+    hass.config_entries.async_update_entry(
+        entry, options={"location_timeout_minutes": 30}
+    )
+
+
 def fix(**changes):
     return {
         "latitude": 40.0,

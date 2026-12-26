@@ -1,7 +1,7 @@
 # Offline verification — privacy/reliability hardening
 
 Baseline: `f70c51cf2f72b5945c22653adf2ef3ef6e01fa18`.
-Branch: `homer/privacy-reliability-hardening`. Manifest: `0.5.0`.
+Branch: `homer/privacy-reliability-hardening`. Manifest: `0.5.1`.
 
 ## Environment
 
@@ -33,8 +33,8 @@ Final command:
   --cov=custom_components.cosmo --cov-report=term-missing --tb=short
 ```
 
-Result: **104 passed in 3.25s**, **97% statement coverage** across the integration
-(549 statements, 17 uncovered). API, tracker, sensor, binary sensor, button and
+Result: **130 passed in 4.53s**, **97% statement coverage** across the integration
+(567 statements, 17 uncovered). API, tracker, sensor, binary sensor, button and
 base entity modules have 100% statement coverage. This is not branch coverage
 or proof of live API correctness.
 
@@ -63,8 +63,9 @@ The reviewer-reported gap was reproduced before the timer fix: **8 new tests
 failed**, including a real HA tracker still showing `not_home` with coordinates
 at age 30 minutes 1 second, before its next cloud poll.
 
-The final suite contains nine local-expiry tests. The boundary test starts with
-a 29-minute-old fix, advances 61 seconds, and reads `hass.states`: the tracker is
+The original nine local-expiry tests explicitly configure **30 minutes** to
+preserve their regression boundaries (not the default). That boundary test starts
+with a 29-minute-old fix, advances 61 seconds, and reads `hass.states`: the tracker is
 `unavailable`, latitude/longitude attributes are absent, and coordinator data
 has both coordinates set to `None`. The vendor client still has exactly **one**
 read (initial setup), proving expiry made no extra vendor fetch. The independent
@@ -76,6 +77,38 @@ the timer without later notifications, and local expiry does not turn a failed
 cloud update into a successful one. The timer uses HA's UTC time-point scheduler
 and publishes through coordinator listeners without resetting polling.
 
+## Configurable freshness (0.5.1)
+
+Feature baseline: `7e9a362` (prior privacy/reliability hardening).
+Before implementation, `.venv/bin/python -m pytest -q tests/test_options.py --tb=short`
+returned **14 failed, 3 passed in 1.71s**: absent OptionsFlow and per-entry
+configuration, and the default incorrectly discarding a 44-minute-old fix. The
+three already-passing cases ensure there is no nighttime exception. Additional
+boundary, schema-serialization and translation checks were added after that run.
+
+The suite now adds **26 tests** for this feature, including:
+
+- Existing entries without options default to **60 minutes**. Real HA setup
+  starts with a 59-minute-old fix; after 61 seconds `hass.states` is unavailable,
+  both coordinate attributes are absent, and coordinator coordinates are `None`.
+- An explicit **45-minute** timeout uses the same real HA 44-minute + 61-second
+  boundary. Both tests prove exactly one initial vendor read, no turbo command,
+  and a subsequent ten-minute cache poll still on its independent schedule.
+- OptionsFlow shows 60 or the saved value, serializes a usable integer HA form,
+  accepts inclusive limits **5/240**, and rejects **4/241**, fractional numbers,
+  strings, booleans and `None` without saving invalid options.
+- Saving options on a loaded entry really reloads it, replaces/cancels the old
+  timer, preserves credentials/watch/entity identity, and applies the new expiry.
+  Unloading unregisters the options listener.
+- Two real watch entries use independent 45/60-minute deadlines; normalization,
+  tracker property validation, and timers share the entry's actual `timedelta`.
+- Exact 45/60-minute validation boundaries and the unchanged five-minute future
+  skew, matching English/string options UI, and no daytime/nighttime exception.
+
+The default accommodates a watch reporting every **30 minutes**; it does not
+change watch configuration. A **7 AM–7 PM** watch schedule does not retain a
+stale location overnight. The **30-second HTTP timeout** is unchanged.
+
 ## Boundaries and remaining validation
 
 - No install into Home Assistant, live vendor/watch call, commit, push, or
@@ -84,7 +117,7 @@ and publishes through coordinator listeners without resetting polling.
 - Only HA 2026.2.3/Python 3.13.13 was exercised; newer/older Core versions and
   actual private API compatibility were not tested.
 - A local deadline timer publishes unavailable state and scrubs coordinates at
-  30 minutes, independently of the ten-minute cloud poll. HA event-loop execution
+  the per-entry timeout (default 60 minutes), independently of the ten-minute cloud poll. HA event-loop execution
   is still required. The fallback 100 m accuracy is an estimate, not a measured guarantee.
 - Removing old address entities/IMEI registry metadata does not delete recorder
   history, backups, exports, or third-party copies.

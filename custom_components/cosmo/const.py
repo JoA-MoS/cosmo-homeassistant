@@ -38,6 +38,9 @@ ACTIVE_TRACKING_FREQUENCY = 10   # seconds between fixes while in turbo
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"  # noqa: S105
 CONF_DEVICE_ID = "device_id"
+CONF_LOCATION_TIMEOUT_MINUTES = "location_timeout_minutes"
+DEFAULT_LOCATION_TIMEOUT_MINUTES = 60
+DEFAULT_LOCATION_TIMEOUT = timedelta(minutes=DEFAULT_LOCATION_TIMEOUT_MINUTES)
 
 SERVICE_REQUEST_LOCATION = "request_location"
 

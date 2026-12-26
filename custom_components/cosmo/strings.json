@@ -80,5 +80,16 @@
         "name": "Request location"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Location freshness",
+        "description": "Set the maximum GPS fix age for this watch (5–240 minutes; default 60). This allows for a 30-minute watch update interval. Cloud cache polling stays every 10 minutes and does not wake the watch. There is no nighttime exception; fixes expire even when the watch's scheduled updates are off. Saving reloads this watch's integration.",
+        "data": {
+          "location_timeout_minutes": "Location timeout (minutes)"
+        }
+      }
+    }
   }
 }

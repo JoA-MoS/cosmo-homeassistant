@@ -28,6 +28,9 @@ async def setup(hass, entry, client, **changes):
 
 
 async def test_real_setup_and_stationary_scheduled_expiry(hass, entry, client, freezer):
+    hass.config_entries.async_update_entry(
+        entry, options={"location_timeout_minutes": 30}
+    )
     await setup(hass, entry, client)
     tracker = hass.states.get("device_tracker.watch")
     assert tracker is not None

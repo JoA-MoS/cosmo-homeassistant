@@ -8,7 +8,8 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-MAX_FIX_AGE = timedelta(minutes=30)
+from .const import DEFAULT_LOCATION_TIMEOUT
+
 MAX_FUTURE_SKEW = timedelta(minutes=5)
 DEFAULT_ACCURACY = 100  # metres; fallback estimate, not measured precision
 
@@ -53,13 +54,15 @@ def finite_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def location(device: dict[str, Any]) -> tuple[float, float] | None:
+def location(
+    device: dict[str, Any], location_timeout: timedelta = DEFAULT_LOCATION_TIMEOUT
+) -> tuple[float, float] | None:
     """A fix is usable only while timestamp and both coordinates are valid."""
     timestamp = parse_timestamp(device.get("gpsDate"))
     if timestamp is None:
         return None
     age = dt_util.utcnow() - timestamp
-    if age > MAX_FIX_AGE or age < -MAX_FUTURE_SKEW:
+    if age > location_timeout or age < -MAX_FUTURE_SKEW:
         return None
     lat = finite_number(device.get("latitude"))
     lon = finite_number(device.get("longitude"))
@@ -73,7 +76,9 @@ def accuracy(value: Any) -> int:
     return math.ceil(number) if number is not None and number > 0 else DEFAULT_ACCURACY
 
 
-def normalize_device(device: dict[str, Any]) -> dict[str, Any]:
+def normalize_device(
+    device: dict[str, Any], location_timeout: timedelta = DEFAULT_LOCATION_TIMEOUT
+) -> dict[str, Any]:
     """Keep only needed state, never phone/IMEI/address data from the vendor."""
     result = {
         key: device.get(key)
@@ -85,7 +90,7 @@ def normalize_device(device: dict[str, Any]) -> dict[str, Any]:
     }
     timestamp = parse_timestamp(device.get("gpsDate"))
     result["gpsDate"] = timestamp.isoformat() if timestamp else None
-    fix = location(device)
+    fix = location(device, location_timeout)
     result["latitude"], result["longitude"] = fix if fix else (None, None)
     result["radius"] = accuracy(device.get("radius"))
     for key in ("emergencyMode", "shutdown"):
