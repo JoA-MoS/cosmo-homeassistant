@@ -95,4 +95,6 @@ def normalize_device(
     result["radius"] = accuracy(device.get("radius"))
     for key in ("emergencyMode", "shutdown"):
         result[key] = parse_bool(device.get(key))
+    if "charging" in device:
+        result["charging"] = parse_bool(device["charging"])
     return result

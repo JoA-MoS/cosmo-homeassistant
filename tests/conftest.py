@@ -1,4 +1,4 @@
-"""Real HA fixtures; all vendor calls mocked and sockets disabled."""
+"""Real HA fixtures; all vendor data synthetic, calls mocked, sockets disabled."""
 
 from unittest.mock import AsyncMock
 

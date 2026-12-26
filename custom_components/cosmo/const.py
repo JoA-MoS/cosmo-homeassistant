@@ -35,8 +35,12 @@ TOKEN_REFRESH_MARGIN = timedelta(minutes=2)
 ACTIVE_TRACKING_DURATION = 300   # seconds the watch stays in turbo
 ACTIVE_TRACKING_FREQUENCY = 10   # seconds between fixes while in turbo
 
+CONF_BACKEND = "backend"
+BACKEND_FAMILY = "family_connection"
+BACKEND_LEGACY = "legacy"
+CONF_SESSION = "session"
 CONF_EMAIL = "email"
-CONF_PASSWORD = "password"  # noqa: S105
+CONF_PASSWORD = "password"
 CONF_DEVICE_ID = "device_id"
 CONF_LOCATION_TIMEOUT_MINUTES = "location_timeout_minutes"
 DEFAULT_LOCATION_TIMEOUT_MINUTES = 60

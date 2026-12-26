@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CosmoConfigEntry
+from .const import BACKEND_FAMILY, CONF_BACKEND
 from .entity import CosmoEntity
 
 
@@ -21,6 +22,8 @@ async def async_setup_entry(
     entry: CosmoConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    if entry.data.get(CONF_BACKEND) == BACKEND_FAMILY:
+        return
     rt = entry.runtime_data
     async_add_entities(
         [CosmoLocateButton(rt.coordinator, entry.data["name"], entry.data.get("model"))]

@@ -60,7 +60,7 @@ class CosmoTracker(CosmoEntity, TrackerEntity):
     @property
     def extra_state_attributes(self) -> dict:
         d = self._device
-        return {
-            "gps_date": d.get("gpsDate"),
-            "emergency_mode": parse_bool(d.get("emergencyMode")),
-        }
+        attributes = {"gps_date": d.get("gpsDate")}
+        if self.coordinator.entry.data.get("backend") != "family_connection":
+            attributes["emergency_mode"] = parse_bool(d.get("emergencyMode"))
+        return attributes

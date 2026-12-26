@@ -23,9 +23,12 @@ async def test_authentication_errors_show_safe_form(hass, error, key):
         result = await hass.config_entries.flow.async_init(
             "cosmo",
             context={"source": SOURCE_USER},
-            data={"email": "parent@example.test", "password": "test"},
+            data={"backend": "legacy"},
         )
-    assert result["step_id"] == "user"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"email": "parent@example.test", "password": "test"}
+        )
+    assert result["step_id"] == "legacy"
     assert result["errors"] == {"base": key}
 
 
@@ -41,7 +44,10 @@ async def test_new_entry_selects_watch(hass):
         result = await hass.config_entries.flow.async_init(
             "cosmo",
             context={"source": SOURCE_USER},
-            data={"email": " Parent@Example.Test ", "password": "test"},
+            data={"backend": "legacy"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"email": " Parent@Example.Test ", "password": "test"}
         )
         await hass.async_block_till_done()
     assert result["type"] == "create_entry"
@@ -86,7 +92,7 @@ async def test_setup_does_not_duplicate_watches(hass, entry, devices, reason):
     flow = CosmoConfigFlow()
     flow.hass = hass
     with patch.object(flow, "_authenticate", return_value=(devices, {})):
-        result = await flow.async_step_user(
+        result = await flow.async_step_legacy(
             {"email": "parent@example.test", "password": "test"}
         )
     assert result["reason"] == reason

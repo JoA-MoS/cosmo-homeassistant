@@ -5,10 +5,10 @@
     "@kunalkhosla"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/JoA-MoS/cosmo-homeassistant/tree/homer/privacy-reliability-hardening",
+  "documentation": "https://github.com/JoA-MoS/cosmo-homeassistant",
   "integration_type": "device",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/JoA-MoS/cosmo-homeassistant/issues",
   "requirements": [],
-  "version": "0.5.1"
+  "version": "0.6.0"
 }
