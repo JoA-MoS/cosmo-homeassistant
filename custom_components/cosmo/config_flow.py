@@ -466,6 +466,7 @@ class CosmoConfigFlow(ConfigFlow, domain=DOMAIN):
                 unique_id=device_id,
                 title=name,
                 data={
+                    CONF_BACKEND: BACKEND_LEGACY,
                     CONF_EMAIL: self._email,
                     CONF_PASSWORD: self._password,
                     CONF_DEVICE_ID: device_id,

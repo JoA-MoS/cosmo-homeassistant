@@ -55,7 +55,14 @@ async def test_new_entry_selects_watch(hass):
     assert result["data"]["email"] == "parent@example.test"
 
 
-async def test_reconfigure_replaces_watch_but_not_entry(hass, entry):
+@pytest.mark.parametrize("explicit_backend", [False, True], ids=["implicit", "explicit"])
+async def test_reconfigure_replaces_watch_but_not_entry(hass, entry, explicit_backend):
+    original_entry_id = entry.entry_id
+    options = {"location_timeout_minutes": 30}
+    data = dict(entry.data)
+    if explicit_backend:
+        data["backend"] = "legacy"
+    hass.config_entries.async_update_entry(entry, data=data, options=options)
     client = AsyncMock()
     client.get_devices.return_value = [
         {"id": 99, "firstName": "Replacement", "hardwareName": "JrTrack"}
@@ -75,14 +82,26 @@ async def test_reconfigure_replaces_watch_but_not_entry(hass, entry):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                "email": "parent@example.test",
-                "password": "test",
+                "email": " Replacement@Example.Test ",
+                "password": "replacement-test-only",
             },
         )
         await hass.async_block_till_done()
     assert result["reason"] == "reconfigure_successful"
-    assert hass.config_entries.async_get_entry(entry.entry_id) is entry
-    assert entry.data["device_id"] == "99"
+    assert hass.config_entries.async_get_entry(original_entry_id) is entry
+    assert entry.entry_id == original_entry_id
+    assert entry.unique_id == "99"
+    assert entry.title == "Replacement"
+    assert entry.options == options
+    assert entry.data == {
+        "backend": "legacy",
+        "email": "replacement@example.test",
+        "password": "replacement-test-only",
+        "device_id": "99",
+        "name": "Replacement",
+        "model": "JrTrack",
+    }
+    client.login.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize(
